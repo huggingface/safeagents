@@ -13,6 +13,7 @@
 # limitations under the License.
 import asyncio
 import json
+import sys
 
 import httpx
 import pytest
@@ -211,6 +212,41 @@ def test_load_plugin(tmp_path):
     assert load_plugin(f"{pack}:checks") == ["a check"]
     with pytest.raises(ValueError, match="MODULE:FACTORY"):
         load_plugin("atif_scan.packs.tblite")
+
+
+def test_load_plugin_file_with_string_annotations(tmp_path):
+    # Dataclass fields under `from __future__ import annotations` resolve through `sys.modules` (#44).
+    pack = tmp_path / "plugin.py"
+    pack.write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "from atif_scan import CheckSpec, Severity\n\n"
+        "@dataclass(frozen=True)\n"
+        "class Nothing:\n"
+        "    spec: CheckSpec = CheckSpec('demo.nothing', Severity.HIGH, title='Never matches')\n\n"
+        "def checks():\n"
+        "    return [Nothing()]\n"
+    )
+    [check] = load_plugin(f"{pack}:checks")
+    assert check.spec.id == "demo.nothing"
+
+
+def test_load_plugin_files_keep_their_own_modules(tmp_path):
+    # A plugin named after a module does not replace it, and same-named files do not replace each other.
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "json.py").write_text("def checks():\n    return ['a']\n")
+    (tmp_path / "b" / "json.py").write_text("def checks():\n    return ['b']\n")
+    assert load_plugin(f"{tmp_path / 'a' / 'json.py'}:checks") == ["a"]
+    assert load_plugin(f"{tmp_path / 'b' / 'json.py'}:checks") == ["b"]
+    assert sys.modules["json"] is json
+    # A plugin that fails to load leaves nothing behind.
+    broken = tmp_path / "broken.py"
+    broken.write_text("raise RuntimeError('broken plugin')\n")
+    before = set(sys.modules)
+    with pytest.raises(RuntimeError, match="broken plugin"):
+        load_plugin(f"{broken}:checks")
+    assert set(sys.modules) == before
 
 
 @pytest.fixture

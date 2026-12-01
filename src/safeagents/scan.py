@@ -20,9 +20,11 @@ out: a model's account of what it is doing is not evidence of what it does.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import logging
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -163,10 +165,22 @@ def load_plugin(spec: str) -> list:
 
 
 def load_file(path: str, factory: str) -> list:
-    """The checks `factory()` returns, from the Python file at `path`."""
-    file_spec = importlib.util.spec_from_file_location(Path(path).stem, path)
+    """The checks `factory()` returns, from the Python file at `path`.
+
+    The module is in `sys.modules` while it runs, as an import would put it: `dataclasses` and `typing` look a class's
+    module up there to resolve its string annotations (`from __future__ import annotations`). Its name is unique to the
+    file, so a plugin `json.py` does not replace `json`, nor two Hub repos' `plugin.py` each other.
+    """
+    resolved = Path(path).resolve()
+    name = f"safeagents_plugin_{resolved.stem}_{hashlib.sha256(str(resolved).encode()).hexdigest()[:12]}"
+    file_spec = importlib.util.spec_from_file_location(name, resolved)
     loaded = importlib.util.module_from_spec(file_spec)
-    file_spec.loader.exec_module(loaded)
+    sys.modules[name] = loaded
+    try:
+        file_spec.loader.exec_module(loaded)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
     return list(getattr(loaded, factory)())
 
 
